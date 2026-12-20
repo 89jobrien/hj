@@ -139,3 +139,31 @@ pub(crate) struct CloseArgs {
     #[arg(long = "commit")]
     pub(crate) commits: Vec<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every compatibility binary that used to exist must stay reachable as a
+    /// `hj` subcommand: `handoff`, `handon`, `handover`, `handup`,
+    /// `handoff-detect`, `handoff-db`.
+    #[test]
+    fn every_legacy_alias_has_a_subcommand() {
+        let cases: &[&[&str]] = &[
+            &["detect", "--project"],
+            &["handoff"],
+            &["handon"],
+            &["handover"],
+            &["handup", "--max-depth", "3"],
+            &["handoff-db", "query", "--project", "demo"],
+        ];
+        for case in cases {
+            let mut argv = vec!["hj"];
+            argv.extend_from_slice(case);
+            assert!(
+                Cli::try_parse_from(&argv).is_ok(),
+                "missing subcommand for {case:?}"
+            );
+        }
+    }
+}
