@@ -10,11 +10,11 @@ seed_handoff "$repo"
 
 print_banner "hj handover"
 (
-  cd "$repo"
-  print_cmd "$HJ_BIN handover"
-  "$HJ_BIN" handover
-  print_cmd "$HANDOVER_BIN"
-  "$HANDOVER_BIN"
-  print_cmd "sed -n '1,120p' .ctx/HANDOVER.md"
-  sed -n '1,120p' .ctx/HANDOVER.md
+    cd "$repo"
+    print_cmd "$HJ_BIN handover"
+    "$HJ_BIN" handover
+    print_cmd "$HJ_BIN handover"
+    "$HJ_BIN" handover
+    print_cmd "sed -n '1,120p' .ctx/HANDOVER.md"
+    sed -n '1,120p' .ctx/HANDOVER.md
 )

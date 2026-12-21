@@ -10,9 +10,9 @@ seed_handoff "$repo"
 
 print_banner "hj handon"
 (
-  cd "$repo"
-  print_cmd "$HJ_BIN handon"
-  "$HJ_BIN" handon
-  print_cmd "$HANDON_BIN"
-  "$HANDON_BIN"
+    cd "$repo"
+    print_cmd "$HJ_BIN handon"
+    "$HJ_BIN" handon
+    print_cmd "$HJ_BIN handon"
+    "$HJ_BIN" handon
 )
