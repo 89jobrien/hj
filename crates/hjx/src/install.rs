@@ -19,7 +19,8 @@ pub(crate) fn install(args: InstallArgs) -> Result<()> {
             "install",
             "--path",
             "crates/hjx",
-            "--bins",
+            "--bin",
+            "hj",
             "--force",
             "--root",
         ],
@@ -33,7 +34,9 @@ pub(crate) fn install(args: InstallArgs) -> Result<()> {
 pub(crate) fn update(args: UpdateArgs) -> Result<()> {
     let root = expand_home(&args.root)?;
     run_cargo_install(
-        &["install", "hjx", "--bins", "--locked", "--force", "--root"],
+        &[
+            "install", "hjx", "--bin", "hj", "--locked", "--force", "--root",
+        ],
         &[root.as_os_str()],
         None,
     )?;
@@ -72,8 +75,5 @@ fn run_cargo_install(
 }
 
 fn print_install_summary(action: &str, root: &Path) {
-    println!(
-        "{action} hj, handoff, handon, handover, handup, handoff-db, and handoff-detect into {}",
-        root.join("bin").display()
-    );
+    println!("{action} hj into {}", root.join("bin").display());
 }
