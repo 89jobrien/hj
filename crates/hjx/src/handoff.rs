@@ -77,11 +77,7 @@ pub(crate) fn detect(args: DetectArgs) -> Result<()> {
 pub(crate) fn refresh(args: RefreshArgs) -> Result<()> {
     let context = discover(Path::new("."))?;
     let report = context.refresh(args.force)?;
-    println!(
-        "refreshed {} (packages: {})",
-        report.ctx_dir.display(),
-        report.packages.join(", ")
-    );
+    println!("refreshed {}", report.ctx_dir.display());
     Ok(())
 }
 
