@@ -31,10 +31,10 @@ env RUSTC_WRAPPER= cargo install --path crates/hjx --bins --force --root ~/.loca
 
 Rust workspace (edition 2024) with two crates under `crates/`:
 
-| Crate   | Role                                                              |
-| ------- | ----------------------------------------------------------------- |
-| `hjlib` | Library: core models, detect, git, render, doob, sqlite modules   |
-| `hjx`   | Binary: Clap-based CLI, command dispatch, install/update logic    |
+| Crate   | Role                                                            |
+| ------- | --------------------------------------------------------------- |
+| `hjlib` | Library: core models, detect, git, render, doob, sqlite modules |
+| `hjx`   | Binary: Clap-based CLI, command dispatch, install/update logic  |
 
 A conformance test suite lives at `tests/conformance/`.
 
@@ -46,7 +46,7 @@ state.
 **Key paths:**
 
 - Handoff YAML: `.ctx/HANDOFF.<project>.<repo>.yaml`
-- Session state: `.ctx/HANDOFF.<project>.<repo>.state.yaml` (gitignored)
+- Session state: `.ctx/HANDOFF.<project>.<repo>.state.json` (written on demand by `hj handoff`)
 - SQLite stores: `~/.local/share/atelier/handoff.db`,
   `~/.ctx/handoffs/handup.db`
 

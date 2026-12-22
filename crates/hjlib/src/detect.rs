@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use walkdir::WalkDir;
 
-use crate::{HandoffState, sanitize_name};
+use crate::sanitize_name;
 
 #[derive(Debug, Clone)]
 pub struct RepoContext {
@@ -34,7 +34,6 @@ pub struct HandoffPaths {
 #[derive(Debug, Clone)]
 pub struct RefreshReport {
     pub ctx_dir: PathBuf,
-    pub packages: Vec<String>,
 }
 
 /// Finds the enclosing Git repository and canonicalizes the working directory.
@@ -63,11 +62,14 @@ impl RepoContext {
     }
 
     /// Resolves the managed handoff, state, and rendered document paths.
+    ///
+    /// Project resolution order: explicit override, an existing repo-level
+    /// file, the sole existing per-package file, then the nearest manifest.
     pub fn paths(&self, explicit_project: Option<&str>) -> Result<HandoffPaths> {
-        let project = explicit_project
-            .map(ToOwned::to_owned)
-            .unwrap_or(self.project_name()?);
-        let project = sanitize_name(&project);
+        let project = match explicit_project {
+            Some(project) => sanitize_name(project),
+            None => self.resolve_project_name()?,
+        };
         let ctx_dir = self.repo_root.join(".ctx");
         let handoff_path = ctx_dir.join(format!("HANDOFF.{project}.{}.yaml", self.base_name));
         let state_path = ctx_dir.join(format!("HANDOFF.{project}.{}.state.json", self.base_name));
@@ -86,45 +88,79 @@ impl RepoContext {
         })
     }
 
-    /// Initializes `.ctx` state files and the managed `.gitignore` block.
+    /// Picks the project name for the current repo.
+    ///
+    /// Existing files win over manifest derivation so every checkout keeps
+    /// using the file it already has: the repo-level
+    /// `HANDOFF.<repo>.<repo>.yaml` first, then a sole
+    /// `HANDOFF.<package>.<repo>.yaml`. New repos fall back to the nearest
+    /// manifest name.
+    fn resolve_project_name(&self) -> Result<String> {
+        let candidates = self.existing_handoff_projects()?;
+        let repo_level = sanitize_name(&self.base_name);
+
+        if candidates.iter().any(|project| project == &repo_level) {
+            return Ok(repo_level);
+        }
+        if candidates.len() == 1 {
+            return Ok(candidates[0].clone());
+        }
+        self.project_name()
+    }
+
+    /// Project names of the HANDOFF files already present in `.ctx/`,
+    /// excluding state files.
+    fn existing_handoff_projects(&self) -> Result<Vec<String>> {
+        let ctx_dir = self.repo_root.join(".ctx");
+        if !ctx_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+
+        let suffix = format!(".{}.yaml", self.base_name);
+        let mut projects = Vec::new();
+        for entry in fs::read_dir(&ctx_dir)? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+            if !name.starts_with("HANDOFF.") || !name.ends_with(&suffix) {
+                continue;
+            }
+            let project = name
+                .strip_prefix("HANDOFF.")
+                .and_then(|rest| rest.strip_suffix(&suffix))
+                .unwrap_or_default();
+            if !project.is_empty() && !project.contains('.') {
+                projects.push(project.to_string());
+            }
+        }
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
+    }
+
+    /// Initializes `.ctx` under the repository root.
+    ///
+    /// Writes only `.ctx/.initialized`: no `.gitignore` management and no
+    /// per-package state stubs. Handoff artifacts are non-sensitive by design
+    /// and safe to version-control; a state file is written on demand by
+    /// `hj handoff` for the project being closed.
     pub fn refresh(&self, force: bool) -> Result<RefreshReport> {
         let ctx_dir = self.repo_root.join(".ctx");
         let token = ctx_dir.join(".initialized");
         if token.exists() && !force {
-            return Ok(RefreshReport {
-                ctx_dir,
-                packages: scan_package_names(&self.repo_root)?,
-            });
+            return Ok(RefreshReport { ctx_dir });
         }
 
         fs::create_dir_all(&ctx_dir).context("failed to create .ctx directory")?;
         let today = today(&self.repo_root)?;
-        let branch = branch_name(&self.repo_root).unwrap_or_else(|_| "unknown".to_string());
-        let packages = scan_package_names(&self.repo_root)?;
-
-        for pkg in &packages {
-            let state_path = ctx_dir.join(format!("HANDOFF.{pkg}.{}.state.json", self.base_name));
-            if !state_path.exists() {
-                let state = HandoffState {
-                    updated: Some(today.clone()),
-                    branch: Some(branch.clone()),
-                    build: Some("unknown".to_string()),
-                    tests: Some("unknown".to_string()),
-                    notes: None,
-                    touched_files: Vec::new(),
-                    last_log: None,
-                    extra: Default::default(),
-                };
-                fs::write(&state_path, serde_json::to_string_pretty(&state)?)
-                    .with_context(|| format!("failed to write {}", state_path.display()))?;
-            }
-        }
-
-        write_gitignore_block(&self.repo_root)?;
         fs::write(&token, format!("{today}\n"))
             .with_context(|| format!("failed to write {}", token.display()))?;
 
-        Ok(RefreshReport { ctx_dir, packages })
+        Ok(RefreshReport { ctx_dir })
     }
 
     /// Moves a legacy root-level handoff to `target`, preferring `git mv`.
@@ -326,67 +362,6 @@ pub fn find_root_handoff(repo_root: &Path) -> Result<Option<PathBuf>> {
     Ok(matches.into_iter().next())
 }
 
-/// Inserts or replaces the managed handoff block in the repository `.gitignore`.
-///
-/// The block ignores `.ctx/*` and then re-admits the handoff documents. State
-/// files must be re-ignored explicitly afterwards: the broad
-/// `!.ctx/HANDOFF.*.yaml` admission also matches
-/// `HANDOFF.<project>.<repo>.state.yaml`, and git applies the last matching
-/// pattern, so the re-ignore lines below are what actually win.
-pub fn write_gitignore_block(repo_root: &Path) -> Result<()> {
-    let gitignore_path = repo_root.join(".gitignore");
-    let existing = fs::read_to_string(&gitignore_path).unwrap_or_default();
-    let block = [
-        "# handoff-begin",
-        ".ctx/*",
-        "!.ctx/HANDOFF.*.yaml",
-        "!.ctx/handoff.*.config.toml.example",
-        // State files are emitted per crate and per project. Without these,
-        // the re-admission above leaves them untracked in every repo.
-        ".ctx/HANDOFF.*.state.yaml",
-        ".ctx/HANDOFF.*.*.state.yaml",
-        ".ctx/HANDOFF.*.state.json",
-        ".ctx/HANDOFF.*.*.state.json",
-        ".ctx/HANDOFF.godmode.*.yaml",
-        ".ctx/HANDOFF.md",
-        ".ctx/HANDOVER.md",
-        ".ctx/.initialized",
-        "# handoff-end",
-    ];
-
-    let mut output = Vec::new();
-    let mut in_block = false;
-    let mut replaced = false;
-
-    for line in existing.lines() {
-        match line {
-            "# handoff-begin" => {
-                if !replaced {
-                    output.extend(block.iter().map(|value| (*value).to_string()));
-                    replaced = true;
-                }
-                in_block = true;
-            }
-            "# handoff-end" => {
-                in_block = false;
-            }
-            _ if !in_block => output.push(line.to_string()),
-            _ => {}
-        }
-    }
-
-    if !replaced {
-        if !output.is_empty() && output.last().is_some_and(|line| !line.is_empty()) {
-            output.push(String::new());
-        }
-        output.extend(block.iter().map(|value| (*value).to_string()));
-    }
-
-    fs::write(&gitignore_path, output.join("\n") + "\n")
-        .with_context(|| format!("failed to write {}", gitignore_path.display()))?;
-    Ok(())
-}
-
 /// Returns whether traversal should skip the directory at `path`.
 pub fn is_ignored_dir(path: &Path) -> bool {
     matches!(
@@ -453,98 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_managed_gitignore_block() {
-        let dir = tempfile::tempdir().unwrap();
-        let gitignore = dir.path().join(".gitignore");
-        fs::write(
-            &gitignore,
-            "target/\n# handoff-begin\nold\n# handoff-end\nnode_modules/\n",
-        )
-        .unwrap();
-
-        write_gitignore_block(dir.path()).unwrap();
-        let updated = fs::read_to_string(gitignore).unwrap();
-
-        assert!(updated.contains(".ctx/*"));
-        assert!(updated.contains(".ctx/HANDOFF.godmode.*.yaml"));
-        assert!(updated.contains("target/"));
-        assert!(updated.contains("node_modules/"));
-        assert!(!updated.contains("\nold\n"));
-    }
-
-    #[test]
-    fn gitignore_block_ignores_state_files_but_admits_handoff_docs() {
-        let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q"]);
-        write_gitignore_block(dir.path()).unwrap();
-
-        let ignored = [
-            ".ctx/HANDOFF.hj-cli.hj.state.yaml",
-            ".ctx/HANDOFF.hj-core.hj.state.yaml",
-            ".ctx/HANDOFF.hj.hj.state.yaml",
-            ".ctx/HANDOFF.hj.hj.state.json",
-            ".ctx/HANDOFF.hj-git.hj.state.json",
-            ".ctx/HANDOFF.godmode.godmode.state.json",
-            ".ctx/HANDOFF.md",
-            ".ctx/HANDOVER.md",
-            ".ctx/.initialized",
-        ];
-        for path in ignored {
-            touch(&dir.path().join(path));
-            assert_eq!(
-                is_ignored(dir.path(), path),
-                Some(true),
-                "{path} should be ignored"
-            );
-        }
-
-        let admitted = [
-            ".ctx/HANDOFF.hj.hj.yaml",
-            ".ctx/HANDOFF.dedup-test.hj.yaml",
-            ".ctx/handoff.hj.config.toml.example",
-        ];
-        for path in admitted {
-            touch(&dir.path().join(path));
-            assert_eq!(
-                is_ignored(dir.path(), path),
-                Some(false),
-                "{path} should be tracked"
-            );
-        }
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .expect("run git");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn touch(path: &Path) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create parent");
-        }
-        fs::write(path, "x").expect("write file");
-    }
-
-    /// Returns `Some(true)`/`Some(false)` for ignored/not-ignored, `None` if
-    /// git reported no match (which means the path is not ignored).
-    fn is_ignored(dir: &Path, path: &str) -> Option<bool> {
-        let output = Command::new("git")
-            .args(["check-ignore", "--quiet", path])
-            .current_dir(dir)
-            .status()
-            .expect("run git check-ignore");
-        match output.code() {
-            Some(0) => Some(true),
-            Some(1) => Some(false),
-            other => panic!("git check-ignore exited with {other:?}"),
-        }
-    }
-
-    #[test]
     fn derive_project_name_falls_back_to_dir_basename() {
         let dir = tempfile::tempdir().unwrap();
         let result = derive_project_name(dir.path(), dir.path()).unwrap();
@@ -575,5 +458,174 @@ mod tests {
                 .unwrap()
                 .starts_with("HANDOFF.")
         );
+    }
+
+    #[test]
+    fn refresh_leaves_gitignore_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitignore = dir.path().join(".gitignore");
+        fs::write(&gitignore, "target/\n").unwrap();
+        let context = RepoContext {
+            repo_root: dir.path().to_path_buf(),
+            cwd: dir.path().to_path_buf(),
+            base_name: "demo".into(),
+        };
+
+        context.refresh(true).unwrap();
+
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
+    }
+
+    #[test]
+    fn refresh_creates_no_state_stubs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["alpha", "beta"] {
+            let package = dir.path().join("crates").join(name);
+            fs::create_dir_all(&package).unwrap();
+            fs::write(
+                package.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+            )
+            .unwrap();
+        }
+        let context = RepoContext {
+            repo_root: dir.path().to_path_buf(),
+            cwd: dir.path().to_path_buf(),
+            base_name: "demo".into(),
+        };
+
+        context.refresh(true).unwrap();
+
+        let ctx = dir.path().join(".ctx");
+        let stubs: Vec<String> = fs::read_dir(&ctx)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".state.json"))
+            .collect();
+        assert!(stubs.is_empty(), "unexpected state stubs: {stubs:?}");
+        assert!(ctx.join(".initialized").is_file());
+    }
+
+    fn context(root: &Path) -> RepoContext {
+        RepoContext {
+            repo_root: root.to_path_buf(),
+            cwd: root.to_path_buf(),
+            base_name: "demo".into(),
+        }
+    }
+
+    #[test]
+    fn paths_prefer_existing_repo_level_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.other.demo.yaml"),
+            "project: other\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
+        assert!(paths.handoff_path.ends_with(".ctx/HANDOFF.demo.demo.yaml"));
+    }
+
+    #[test]
+    fn paths_use_sole_per_package_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.crate-a.demo.yaml"),
+            "project: crate-a\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "crate-a");
+        assert!(
+            paths
+                .handoff_path
+                .ends_with(".ctx/HANDOFF.crate-a.demo.yaml")
+        );
+    }
+
+    #[test]
+    fn paths_ignore_state_files_and_fall_back_to_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.demo.demo.state.json"), "{}").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"manifest-name\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "manifest-name");
+    }
+
+    #[test]
+    fn paths_fall_back_to_manifest_when_multiple_files_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.a.demo.yaml"), "project: a\n").unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.b.demo.yaml"), "project: b\n").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
+    }
+
+    #[test]
+    fn explicit_project_skips_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(Some("chosen")).unwrap();
+
+        assert_eq!(paths.project, "chosen");
+        assert!(
+            paths
+                .handoff_path
+                .ends_with(".ctx/HANDOFF.chosen.demo.yaml")
+        );
+    }
+
+    #[test]
+    fn paths_prefer_repo_level_file_over_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"manifest-name\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
     }
 }

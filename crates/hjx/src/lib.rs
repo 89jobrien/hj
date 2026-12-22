@@ -1,6 +1,5 @@
-//! CLI composition root shared by `hj` and its compatibility executables.
+//! CLI composition root for `hj`.
 
-mod alias;
 mod cli;
 mod handoff;
 mod handup;
@@ -21,9 +20,9 @@ pub fn main_entry() {
     }
 }
 
-/// Parses alias-aware arguments and dispatches the selected command.
+/// Parses arguments and dispatches the selected command.
 pub fn run() -> Result<()> {
-    let cli = Cli::parse_from(alias::rewrite_args_for_alias(std::env::args_os()));
+    let cli = Cli::parse();
     match cli.command {
         Commands::Detect(args) => handoff::detect(args),
         Commands::Handoff(args) => handoff::close(args),
@@ -42,98 +41,11 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsStr;
 
     use clap::Parser;
 
-    use crate::{
-        alias::rewrite_args_for_alias,
-        cli::{Cli, Commands, InstallArgs, TargetArgs, UpdateArgs},
-    };
-
-    #[test]
-    fn s6_1_handoff_detect_alias_rewrites_to_detect() {
-        let rewritten = rewrite_args_for_alias([
-            OsString::from("handoff-detect"),
-            OsString::from("--project"),
-        ]);
-        assert_eq!(
-            rewritten,
-            vec![
-                OsString::from("hj"),
-                OsString::from("detect"),
-                OsString::from("--project")
-            ]
-        );
-    }
-
-    #[test]
-    fn s6_1_handoff_alias_rewrites_to_handoff() {
-        let rewritten = rewrite_args_for_alias([OsString::from("handoff")]);
-        assert_eq!(
-            rewritten,
-            vec![OsString::from("hj"), OsString::from("handoff")]
-        );
-    }
-
-    #[test]
-    fn s6_1_handon_alias_rewrites_to_handon() {
-        let rewritten = rewrite_args_for_alias([OsString::from("handon")]);
-        assert_eq!(
-            rewritten,
-            vec![OsString::from("hj"), OsString::from("handon")]
-        );
-    }
-
-    #[test]
-    fn s6_1_handover_alias_rewrites_to_handover() {
-        let rewritten = rewrite_args_for_alias([OsString::from("handover")]);
-        assert_eq!(
-            rewritten,
-            vec![OsString::from("hj"), OsString::from("handover")]
-        );
-    }
-
-    #[test]
-    fn s6_1_handup_alias_rewrites_to_handup() {
-        let rewritten = rewrite_args_for_alias([
-            OsString::from("handup"),
-            OsString::from("--max-depth"),
-            OsString::from("3"),
-        ]);
-        assert_eq!(
-            rewritten,
-            vec![
-                OsString::from("hj"),
-                OsString::from("handup"),
-                OsString::from("--max-depth"),
-                OsString::from("3"),
-            ]
-        );
-    }
-
-    #[test]
-    fn s6_1_handoff_db_alias_rewrites_to_handoff_db() {
-        let rewritten =
-            rewrite_args_for_alias([OsString::from("handoff-db"), OsString::from("query")]);
-        assert_eq!(
-            rewritten,
-            vec![
-                OsString::from("hj"),
-                OsString::from("handoff-db"),
-                OsString::from("query"),
-            ]
-        );
-    }
-
-    #[test]
-    fn s6_1_non_alias_passthrough() {
-        let rewritten = rewrite_args_for_alias([OsString::from("hj"), OsString::from("detect")]);
-        assert_eq!(
-            rewritten,
-            vec![OsString::from("hj"), OsString::from("detect")]
-        );
-    }
+    use crate::cli::{Cli, Commands, InstallArgs, TargetArgs, UpdateArgs};
 
     #[test]
     fn s6_2_install_command_uses_default_root() {

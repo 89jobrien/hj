@@ -10,9 +10,9 @@ seed_handoff "$repo"
 
 print_banner "hj detect"
 (
-  cd "$repo"
-  print_cmd "$HJ_BIN detect"
-  "$HJ_BIN" detect
-  print_cmd "$HANDOFF_DETECT_BIN --project"
-  "$HANDOFF_DETECT_BIN" --project
+    cd "$repo"
+    print_cmd "$HJ_BIN detect"
+    "$HJ_BIN" detect
+    print_cmd "$HJ_BIN detect --project"
+    "$HJ_BIN" detect --project
 )

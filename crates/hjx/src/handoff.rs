@@ -1,6 +1,12 @@
 //! Command handlers for handoff discovery, lifecycle, rendering, and reconciliation.
 
-use std::{fs, io::Write, path::Path, process, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process,
+    process::Command,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use hjlib::doob::{DoobClient, ensure_doob_on_path, map_priority};
@@ -77,11 +83,7 @@ pub(crate) fn detect(args: DetectArgs) -> Result<()> {
 pub(crate) fn refresh(args: RefreshArgs) -> Result<()> {
     let context = discover(Path::new("."))?;
     let report = context.refresh(args.force)?;
-    println!(
-        "refreshed {} (packages: {})",
-        report.ctx_dir.display(),
-        report.packages.join(", ")
-    );
+    println!("refreshed {}", report.ctx_dir.display());
     Ok(())
 }
 
@@ -328,13 +330,9 @@ fn build_state(
     tests: Option<String>,
     notes: Option<String>,
 ) -> Result<HandoffState> {
-    let existing = if paths.state_path.exists() {
-        let contents = fs::read_to_string(&paths.state_path)
-            .with_context(|| format!("failed to read {}", paths.state_path.display()))?;
-        serde_json::from_str::<HandoffState>(&contents)
-            .with_context(|| format!("failed to parse {}", paths.state_path.display()))?
-    } else {
-        HandoffState::default()
+    let existing = match resolve_state_path(&paths.state_path) {
+        Some(path) => read_state(&path)?,
+        None => HandoffState::default(),
     };
 
     Ok(HandoffState {
@@ -350,15 +348,32 @@ fn build_state(
 }
 
 fn load_state(path: &Path) -> Result<Option<HandoffState>> {
-    if !path.exists() {
-        return Ok(None);
+    match resolve_state_path(path) {
+        Some(path) => Ok(Some(read_state(&path)?)),
+        None => Ok(None),
     }
+}
 
+/// Prefers the canonical `.state.json`; falls back to a legacy sibling
+/// `.state.yaml` written by the shell-era handoff helpers.
+fn resolve_state_path(path: &Path) -> Option<PathBuf> {
+    if path.exists() {
+        return Some(path.to_path_buf());
+    }
+    let legacy = path.with_extension("yaml");
+    legacy.exists().then_some(legacy)
+}
+
+fn read_state(path: &Path) -> Result<HandoffState> {
     let contents =
         fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let state = serde_json::from_str::<HandoffState>(&contents)
-        .with_context(|| format!("failed to parse {}", path.display()))?;
-    Ok(Some(state))
+    let state = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("yaml" | "yml") => serde_yaml::from_str(&contents)
+            .with_context(|| format!("failed to parse {}", path.display()))?,
+        _ => serde_json::from_str(&contents)
+            .with_context(|| format!("failed to parse {}", path.display()))?,
+    };
+    Ok(state)
 }
 
 fn load_target_handoff(
@@ -763,11 +778,11 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use hjlib::sqlite::HandoffRow;
-    use hjlib::{ExtraEntry, Handoff, HandoffItem, HandoffPaths};
+    use hjlib::{ExtraEntry, Handoff, HandoffItem, HandoffPaths, HandoffState};
 
     use super::{
         IssueAction, append_jsonl_log_to, apply_handoff_rows, collect_review_on_wake,
-        detect_issue_transitions, project_from_handoff_path, rebind_paths_for_handoff,
+        detect_issue_transitions, load_state, project_from_handoff_path, rebind_paths_for_handoff,
         validate_and_repair,
     };
 
@@ -927,6 +942,22 @@ mod tests {
             project_from_handoff_path(&handoff_path, "hj").as_deref(),
             Some("hj-core")
         );
+    }
+
+    #[test]
+    fn load_state_falls_back_to_legacy_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_json = dir.path().join("HANDOFF.demo.demo.state.json");
+        let state_yaml = dir.path().join("HANDOFF.demo.demo.state.yaml");
+        let legacy = HandoffState {
+            branch: Some("main".into()),
+            ..HandoffState::default()
+        };
+        fs::write(&state_yaml, serde_yaml::to_string(&legacy).unwrap()).unwrap();
+
+        let loaded = load_state(&state_json).unwrap().unwrap();
+
+        assert_eq!(loaded.branch.as_deref(), Some("main"));
     }
 
     fn row(id: &str, status: &str, issue: Option<u64>) -> HandoffRow {
