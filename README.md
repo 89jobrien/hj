@@ -51,6 +51,16 @@ log:
         branch: main
 ```
 
+### Resolution order
+
+Every command that resolves a handoff path picks the project name in this
+order:
+
+1. `--project <NAME>` or `--handoff <PATH>` when given explicitly.
+2. An existing repo-level file `.ctx/HANDOFF.<repo>.<repo>.yaml`.
+3. The only existing file matching `.ctx/HANDOFF.*.<repo>.yaml`.
+4. The name from the nearest manifest to the current directory.
+
 Items have `status: open | blocked | done`. The `log` section grows with each session.
 Commits accept either bare SHAs (`abc1234`) or `{sha, branch}` maps.
 
