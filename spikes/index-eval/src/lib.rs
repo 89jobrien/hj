@@ -3,3 +3,4 @@
 
 pub mod corpus;
 pub mod embedder;
+pub mod ltmx_arm;
