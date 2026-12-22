@@ -1,0 +1,22 @@
+[package]
+name = "index-eval"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: keeps the spike out of the hj workspace.
+[workspace]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+ltmx-domain = { path = "../../../ltmx/crates/ltmx-domain" }
+ltmx-lexical = { path = "../../../ltmx/crates/ltmx-lexical" }
+ltmx-retrieve = { path = "../../../ltmx/crates/ltmx-retrieve" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+toml = "0.9"
+walkdir = "2.5"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,2 @@
+//! Compares ltmx's retrieval crates against an hjlib-style SQLite index
+//! on real HANDOFF data.
