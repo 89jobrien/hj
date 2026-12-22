@@ -2,3 +2,4 @@
 //! on real HANDOFF data.
 
 pub mod corpus;
+pub mod embedder;
