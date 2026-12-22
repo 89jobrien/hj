@@ -62,11 +62,14 @@ impl RepoContext {
     }
 
     /// Resolves the managed handoff, state, and rendered document paths.
+    ///
+    /// Project resolution order: explicit override, an existing repo-level
+    /// file, the sole existing per-package file, then the nearest manifest.
     pub fn paths(&self, explicit_project: Option<&str>) -> Result<HandoffPaths> {
-        let project = explicit_project
-            .map(ToOwned::to_owned)
-            .unwrap_or(self.project_name()?);
-        let project = sanitize_name(&project);
+        let project = match explicit_project {
+            Some(project) => sanitize_name(project),
+            None => self.resolve_project_name()?,
+        };
         let ctx_dir = self.repo_root.join(".ctx");
         let handoff_path = ctx_dir.join(format!("HANDOFF.{project}.{}.yaml", self.base_name));
         let state_path = ctx_dir.join(format!("HANDOFF.{project}.{}.state.json", self.base_name));
@@ -83,6 +86,60 @@ impl RepoContext {
             project,
             base_name: self.base_name.clone(),
         })
+    }
+
+    /// Picks the project name for the current repo.
+    ///
+    /// Existing files win over manifest derivation so every checkout keeps
+    /// using the file it already has: the repo-level
+    /// `HANDOFF.<repo>.<repo>.yaml` first, then a sole
+    /// `HANDOFF.<package>.<repo>.yaml`. New repos fall back to the nearest
+    /// manifest name.
+    fn resolve_project_name(&self) -> Result<String> {
+        let candidates = self.existing_handoff_projects()?;
+        let repo_level = sanitize_name(&self.base_name);
+
+        if candidates.iter().any(|project| project == &repo_level) {
+            return Ok(repo_level);
+        }
+        if candidates.len() == 1 {
+            return Ok(candidates[0].clone());
+        }
+        self.project_name()
+    }
+
+    /// Project names of the HANDOFF files already present in `.ctx/`,
+    /// excluding state files.
+    fn existing_handoff_projects(&self) -> Result<Vec<String>> {
+        let ctx_dir = self.repo_root.join(".ctx");
+        if !ctx_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+
+        let suffix = format!(".{}.yaml", self.base_name);
+        let mut projects = Vec::new();
+        for entry in fs::read_dir(&ctx_dir)? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+                continue;
+            };
+            if !name.starts_with("HANDOFF.") || !name.ends_with(&suffix) {
+                continue;
+            }
+            let project = name
+                .strip_prefix("HANDOFF.")
+                .and_then(|rest| rest.strip_suffix(&suffix))
+                .unwrap_or_default();
+            if !project.is_empty() && !project.contains('.') {
+                projects.push(project.to_string());
+            }
+        }
+        projects.sort();
+        projects.dedup();
+        Ok(projects)
     }
 
     /// Initializes `.ctx` under the repository root.
@@ -448,5 +505,127 @@ mod tests {
             .collect();
         assert!(stubs.is_empty(), "unexpected state stubs: {stubs:?}");
         assert!(ctx.join(".initialized").is_file());
+    }
+
+    fn context(root: &Path) -> RepoContext {
+        RepoContext {
+            repo_root: root.to_path_buf(),
+            cwd: root.to_path_buf(),
+            base_name: "demo".into(),
+        }
+    }
+
+    #[test]
+    fn paths_prefer_existing_repo_level_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.other.demo.yaml"),
+            "project: other\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
+        assert!(paths.handoff_path.ends_with(".ctx/HANDOFF.demo.demo.yaml"));
+    }
+
+    #[test]
+    fn paths_use_sole_per_package_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.crate-a.demo.yaml"),
+            "project: crate-a\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "crate-a");
+        assert!(
+            paths
+                .handoff_path
+                .ends_with(".ctx/HANDOFF.crate-a.demo.yaml")
+        );
+    }
+
+    #[test]
+    fn paths_ignore_state_files_and_fall_back_to_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.demo.demo.state.json"), "{}").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"manifest-name\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "manifest-name");
+    }
+
+    #[test]
+    fn paths_fall_back_to_manifest_when_multiple_files_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.a.demo.yaml"), "project: a\n").unwrap();
+        fs::write(dir.path().join(".ctx/HANDOFF.b.demo.yaml"), "project: b\n").unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
+    }
+
+    #[test]
+    fn explicit_project_skips_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(Some("chosen")).unwrap();
+
+        assert_eq!(paths.project, "chosen");
+        assert!(
+            paths
+                .handoff_path
+                .ends_with(".ctx/HANDOFF.chosen.demo.yaml")
+        );
+    }
+
+    #[test]
+    fn paths_prefer_repo_level_file_over_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".ctx")).unwrap();
+        fs::write(
+            dir.path().join(".ctx/HANDOFF.demo.demo.yaml"),
+            "project: demo\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"manifest-name\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let paths = context(dir.path()).paths(None).unwrap();
+
+        assert_eq!(paths.project, "demo");
     }
 }
