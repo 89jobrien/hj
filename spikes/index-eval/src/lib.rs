@@ -3,5 +3,6 @@
 
 pub mod corpus;
 pub mod embedder;
+pub mod eval;
 pub mod hjlib_arm;
 pub mod ltmx_arm;
