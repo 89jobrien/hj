@@ -1,0 +1,11 @@
+[[query]]
+text = "SCL-014 typed method enums"
+expect = "HANDOFF.memory-banking.slash.yaml"
+
+[[query]]
+text = "handoff-detect lazy init manifest-derived names"
+expect = "HANDOFF.atelier.atelier.yaml"
+
+[[query]]
+text = "published obfsck to crates.io"
+expect = "HANDOFF.obfsck.obfsck.yaml"

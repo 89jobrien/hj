@@ -200,10 +200,10 @@ fn s4_4_cargo_toml_drives_project_name() {
     );
 }
 
-// §4.5 — write_gitignore_block idempotency (tested via RepoContext::refresh)
+// §4.5 — refresh is idempotent and never writes .gitignore
 
 #[test]
-fn s4_5_gitignore_block_is_idempotent() {
+fn s4_5_refresh_is_idempotent_and_leaves_gitignore_alone() {
     use hjlib::RepoContext;
 
     let tmp = git_repo_with_file(
@@ -217,14 +217,16 @@ fn s4_5_gitignore_block_is_idempotent() {
     };
 
     ctx.refresh(true).unwrap();
-    let after_first = fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
+    let after_first = fs::read_to_string(tmp.path().join(".ctx/.initialized")).unwrap();
 
     ctx.refresh(true).unwrap();
-    let after_second = fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
+    let after_second = fs::read_to_string(tmp.path().join(".ctx/.initialized")).unwrap();
 
     assert_eq!(after_first, after_second, "refresh must be idempotent");
-    let block_count = after_second.matches("# handoff-begin").count();
-    assert_eq!(block_count, 1, "managed block must appear exactly once");
+    assert!(
+        !tmp.path().join(".gitignore").exists(),
+        "refresh must not write .gitignore"
+    );
 }
 
 // Repository fixture shared by the Git adapter tests.
