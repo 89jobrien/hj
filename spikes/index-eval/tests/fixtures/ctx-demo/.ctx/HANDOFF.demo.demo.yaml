@@ -1,0 +1,8 @@
+project: demo
+items:
+  - id: demo-1
+    title: Fix the parser
+    status: open
+log:
+  - date: 20261220.101500
+    summary: Shipped the loader
